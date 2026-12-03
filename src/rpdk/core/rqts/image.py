@@ -5,14 +5,21 @@
 :class:`RqtsImage` owns everything Docker-facing about ``cfn test --v2``: which
 image to run, making it available locally, and running the container.
 
-``cfn test --v2`` targets the executor's DirectJar handler mode::
+For a Java project ``cfn test --v2`` targets the executor's DirectJar handler
+mode::
 
     --extension contract-tests run-tests /work/<artifact>.zip --direct-jar \
         -r <region> -o <output-dir>
 
 DirectJar loads the handler JAR directly into the executor JVM, so there is no
-handler endpoint, no host networking, and no ``--handler-jar``/``-h``/``-tn``
-flags. Inputs are packaged in the artifact zip and resolved by the executor, so
+handler endpoint and no host networking. For any other runtime the handler runs
+in a SAM Local Lambda the user started (``sam local start-lambda``), as with
+``cfn test``, and the executor is pointed at it::
+
+    ... --sam-local --handler-endpoint http://host.docker.internal:3001 \
+        --function-name TypeFunction ...
+
+Neither mode emits ``--handler-jar``/``-h``/``-tn``. Inputs are packaged in the artifact zip and resolved by the executor, so
 ``-i`` is not emitted. Scenario selection is owned by the executor image
 (capability conditions plus namespace gating of the 1P-oriented ``tagging-*``
 scenarios), so no ``-s``/``--scenarios`` and no exclusion flags are emitted.
@@ -21,10 +28,14 @@ Credential secrets never enter the command line: the ``-e`` flags are name-only
 and docker resolves each value from the client process environment, so the
 logged command is safe and invisible to ``ps``.
 """
+
 import logging
 import os
+import platform
 import subprocess  # nosec B404
+from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import urlsplit, urlunsplit
 
 from rpdk.core.exceptions import SysExitRecommendedError
 
@@ -32,16 +43,62 @@ from .constants import (
     CALLER_ENV_CRED_KEYS,
     CONTAINER_OUTPUT_DIR,
     CONTAINER_WORKDIR,
+    DOCKER_HOST_ALIAS,
+    DOCKER_HOST_GATEWAY_MAPPING,
     ENV_CRED_KEYS,
     ENV_TYPE_CONFIGURATION,
     EXTENSION_CONTRACT_TESTS,
     HOST_OUTPUT_DIRNAME,
+    LOOPBACK_HOSTS,
     PULL_ATTEMPT_TIMEOUT_SECONDS,
     PULL_MAX_ATTEMPTS,
     RQTS_IMAGE_REFERENCE,
 )
 
 LOG = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class SamHandler:
+    """A SAM Local Lambda the user started, as addressed from the host.
+
+    ``None`` in place of an instance selects DirectJar (Java).
+    """
+
+    endpoint: str
+    function_name: str
+
+
+def container_endpoint(endpoint):
+    """Rewrite a loopback host in ``endpoint`` to the Docker host alias.
+
+    ``cfn test`` defaults to ``http://127.0.0.1:3001``, which inside the executor
+    container is the container itself. Any other host is returned unchanged.
+    """
+    parsed = urlsplit(endpoint)
+    if parsed.hostname not in LOOPBACK_HOSTS:
+        return endpoint
+    port = f":{parsed.port}" if parsed.port else ""
+    return urlunsplit(parsed._replace(netloc=f"{DOCKER_HOST_ALIAS}{port}"))
+
+
+def _handler_mode_args(sam_handler):
+    """Return ``(docker args, executor args)`` selecting the handler mode."""
+    if sam_handler is None:
+        return [], ["--direct-jar"]
+    docker_args = (
+        ["--add-host", DOCKER_HOST_GATEWAY_MAPPING]
+        if platform.system() == "Linux"
+        else []
+    )
+    executor_args = [
+        "--sam-local",
+        "--handler-endpoint",
+        container_endpoint(sam_handler.endpoint),
+        "--function-name",
+        sam_handler.function_name,
+    ]
+    return docker_args, executor_args
 
 
 class RqtsImage:
@@ -129,7 +186,9 @@ class RqtsImage:
             f"{PULL_MAX_ATTEMPTS} attempts: {error}"
         )
 
-    def build_run_args(self, project, region, creds, type_configuration=None):
+    def build_run_args(
+        self, project, region, creds, type_configuration=None, sam_handler=None
+    ):
         """Build the docker ``run`` arguments and the child environment.
 
         Side-effect free: no subprocess, filesystem, network or AWS calls. The
@@ -140,10 +199,12 @@ class RqtsImage:
 
             run --rm
             -e <each environment variable, by name only>
+            [--add-host host.docker.internal:host-gateway]   (SAM, Linux)
             -v <project.root>:/work
             <reference>
             --extension contract-tests run-tests /work/<artifact>.zip
-            --direct-jar -r <region> -o /work/rqts-output
+            --direct-jar | --sam-local --handler-endpoint <url> --function-name <name>
+            -r <region> -o /work/rqts-output
 
         :param project: the loaded :class:`rpdk.core.project.Project`. ``root``
             is the bind-mount source and ``hypenated_name`` names the artifact.
@@ -153,8 +214,11 @@ class RqtsImage:
         :param type_configuration: the type configuration as a JSON string, or
             ``None`` to leave the variable unset so the executor falls back to
             the ``typeConfiguration`` packaged in the artifact.
+        :param sam_handler: the :class:`SamHandler` to invoke, or ``None`` for
+            DirectJar.
         :returns: an ``(args, env)`` tuple.
         """
+        docker_args, executor_args = _handler_mode_args(sam_handler)
         # The executor reads the same credentials under both sets of names: the
         # ambient SDK chain uses AWS_*, and CALLER_AWS_* is what it repackages
         # into the handler request payload.
@@ -166,16 +230,17 @@ class RqtsImage:
         args = ["run", "--rm"]
         for name in env:
             args += ["-e", name]
+        args += docker_args
         # Bind mount the project root so the artifact zip is readable in-container.
         args += ["-v", f"{project.root}:{CONTAINER_WORKDIR}", self.reference]
         # The executor command: top-level --extension selector, then the
-        # run-tests subcommand with the positional artifact path and DirectJar.
+        # run-tests subcommand with the positional artifact path and handler mode.
         args += [
             "--extension",
             EXTENSION_CONTRACT_TESTS,
             "run-tests",
             f"{CONTAINER_WORKDIR}/{project.hypenated_name}.zip",
-            "--direct-jar",
+            *executor_args,
             "-r",
             region,
             "-o",
@@ -183,7 +248,7 @@ class RqtsImage:
         ]
         return args, env
 
-    def run(self, project, region, creds, type_configuration=None):
+    def run(self, project, region, creds, type_configuration=None, sam_handler=None):
         """Ensure the image, run the container, and return its exit code.
 
         Blocks until the container exits, streaming its output live.
@@ -199,7 +264,11 @@ class RqtsImage:
         (Path(project.root) / HOST_OUTPUT_DIRNAME).mkdir(parents=True, exist_ok=True)
 
         args, env = self.build_run_args(
-            project, region, creds, type_configuration=type_configuration
+            project,
+            region,
+            creds,
+            type_configuration=type_configuration,
+            sam_handler=sam_handler,
         )
         try:
             return self._run_docker(

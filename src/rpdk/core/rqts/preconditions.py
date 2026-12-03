@@ -1,14 +1,15 @@
 """Precondition checks for the RQTS (CTv2 local) contract test runner.
 
 ``cfn test --v2`` requires several runtime and project prerequisites before the
-RQTS container can run: a working Docker runtime, a Java project, a built
+RQTS container can run: a working Docker runtime, a reachable handler, a built
 artifact package, and valid AWS credentials and region.
 
-The DirectJar handler mode loads the handler JAR directly into the executor
-JVM, so there is no SAM Local handler endpoint to probe and no separate input
-resolution: inputs are packaged inside the artifact zip and read from there by
-the executor. It also means a non-Java project has no artifact the executor can
-invoke, which is why the language is checked up front.
+A Java handler is loaded directly into the executor JVM (DirectJar), so there is
+nothing to probe. Any other runtime runs in a SAM Local Lambda the user started
+(``sam local start-lambda``), as with ``cfn test``, and the endpoint must answer
+before the container is run so the failure is named here rather than inside the
+container. Inputs are packaged inside the artifact zip and read from there by
+the executor, so there is no separate input resolution.
 
 Each check in this module is independent and side-effect-free with respect to
 the others. A check appends a single human-readable message on failure and
@@ -21,15 +22,20 @@ failure messages; an empty list means all preconditions are met.
 import logging
 import shutil
 import subprocess  # nosec B404
+import urllib.error
+import urllib.request
 
 from ..boto_helpers import create_sdk_session, get_service_endpoint
-from .constants import JAVA_LANGUAGE
+from .constants import JAVA_LANGUAGE, SAM_FUNCTIONS_PATH
 
 LOG = logging.getLogger(__name__)
 
 # Bounded timeout (seconds) for the Docker daemon ping so a hung daemon cannot
 # stall the precondition phase.
 _DOCKER_INFO_TIMEOUT_SECONDS = 10
+
+# Bounded timeout (seconds) for the SAM Local readiness probe.
+_ENDPOINT_PROBE_TIMEOUT_SECONDS = 5
 
 
 def _check_docker():
@@ -68,20 +74,42 @@ def _check_docker():
     return None
 
 
-def _check_language(project):
-    """Return a failure message unless the project is a Java project.
+def _check_handler(args, project):
+    """Return a failure message unless the handler can be invoked.
 
-    DirectJar loads a handler JAR directly into the executor JVM, so only the
-    Java language plugin produces a usable artifact. ``project.language`` is that
-    plugin's ``rpdk.v1.languages`` entry point name, as recorded in
-    ``.rpdk-config``.
+    A Java project needs nothing: DirectJar loads the handler JAR into the
+    executor JVM. Any other runtime needs the SAM Local Lambda the user started
+    to be answering at ``args.endpoint`` (``cfn test``'s ``--endpoint``, default
+    ``http://127.0.0.1:3001``). ``project.language`` is the language plugin's
+    ``rpdk.v1.languages`` entry point name, as recorded in ``.rpdk-config``.
     """
-    if project.language != JAVA_LANGUAGE:
-        return (
-            "the RQTS local test runner supports Java projects only; this "
-            f"project's language is '{project.language}'."
-        )
-    return None
+    if project.language == JAVA_LANGUAGE or _endpoint_answers(args.endpoint):
+        return None
+    return (
+        f"no SAM Local Lambda is answering at {args.endpoint}; for a "
+        f"'{project.language}' project run 'sam local start-lambda' in another "
+        "terminal first, as for 'cfn test', or pass --endpoint."
+    )
+
+
+def _endpoint_answers(endpoint):
+    """True when something speaks HTTP at ``endpoint``.
+
+    SAM Local answers the functions listing once it is ready; any HTTP status
+    counts, a connection failure does not.
+    """
+    url = f"{endpoint.rstrip('/')}{SAM_FUNCTIONS_PATH}"
+    try:
+        # B310: the scheme comes from the user's own --endpoint, probed read-only.
+        with urllib.request.urlopen(  # nosec B310
+            url, timeout=_ENDPOINT_PROBE_TIMEOUT_SECONDS
+        ):
+            return True
+    except urllib.error.HTTPError:
+        return True
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        LOG.debug("Handler endpoint probe failed", exc_info=e)
+        return False
 
 
 def _check_artifact(project):
@@ -133,14 +161,15 @@ def check_preconditions(args, project):
     non-empty list into a single ``SysExitRecommendedError`` (Requirements 3.1,
     3.7).
 
-    :param args: parsed CLI arguments (uses ``args.region`` and ``args.profile``)
+    :param args: parsed CLI arguments (uses ``args.region``, ``args.profile``
+        and ``args.endpoint``)
     :param project: loaded ``rpdk.core.project.Project``
     :returns: list of failure messages; empty means all preconditions are met
     """
     failures = []
     for message in (
         _check_docker(),
-        _check_language(project),
+        _check_handler(args, project),
         _check_artifact(project),
         _check_credentials(args),
     ):

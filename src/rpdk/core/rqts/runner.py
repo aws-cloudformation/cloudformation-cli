@@ -20,8 +20,8 @@ from rpdk.core.exceptions import SysExitRecommendedError
 from ..boto_helpers import create_sdk_session, get_temporary_credentials
 from ..contract.type_configuration import TypeConfiguration
 from ..project import ARTIFACT_TYPE_HOOK, ARTIFACT_TYPE_RESOURCE
-from .constants import ENV_CRED_KEYS, FAIL_MESSAGE, PASS_MESSAGE
-from .image import RqtsImage
+from .constants import ENV_CRED_KEYS, FAIL_MESSAGE, JAVA_LANGUAGE, PASS_MESSAGE
+from .image import RqtsImage, SamHandler
 from .preconditions import check_preconditions
 
 LOG = logging.getLogger(__name__)
@@ -46,8 +46,8 @@ class RqtsRunner:
 
         :param args: parsed CLI arguments (an argparse ``Namespace``). The
             runner reads ``region``, ``profile``, ``role_arn``,
-            ``source_account``, ``source_arn``, ``typeconfig`` and
-            ``rqts_image``.
+            ``source_account``, ``source_arn``, ``typeconfig``, ``rqts_image``,
+            ``endpoint`` and ``function_name``.
         :param project: the loaded :class:`~rpdk.core.project.Project`.
         """
         self.args = args
@@ -73,6 +73,17 @@ class RqtsRunner:
             raise SysExitRecommendedError(
                 "could not determine the project artifact type"
             )
+
+    def _sam_handler(self):
+        """The SAM Local handler to invoke, or ``None`` for a Java project.
+
+        Non-Java handlers run in the SAM Local Lambda the user started, addressed
+        by ``cfn test``'s own ``--endpoint`` / ``--function-name`` (defaults
+        ``http://127.0.0.1:3001`` / ``TypeFunction``).
+        """
+        if self.project.language == JAVA_LANGUAGE:
+            return None
+        return SamHandler(self.args.endpoint, self.args.function_name)
 
     def run(self):
         """Orchestrate the full ``--v2`` pipeline.
@@ -120,6 +131,7 @@ class RqtsRunner:
             type_configuration=(
                 json.dumps(type_configuration) if type_configuration else None
             ),
+            sam_handler=self._sam_handler(),
         )
         if exit_code != 0:
             raise SysExitRecommendedError(FAIL_MESSAGE)

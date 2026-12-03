@@ -2,23 +2,26 @@
 
 Covers:
 - Property 3: precondition failures are aggregated exactly (over the four
-  DirectJar checks: Docker runtime, Java language, artifact package,
+  checks: Docker runtime, handler reachability, artifact package,
   credentials+region).
 - Each precondition failing in isolation produces its own message and prevents
   any container run.
 
-The DirectJar handler mode has no SAM Local endpoint to probe and reads inputs
-from the packaged artifact zip, so there is no endpoint or inputs check.
+A Java handler loads in-process and is never probed; a non-Java handler must be
+answering at the user's SAM Local endpoint. Inputs are read from the packaged
+artifact zip, so there is no inputs check.
 
 Every check is controlled independently by patching within
 ``rpdk.core.rqts.preconditions`` (``shutil.which`` + ``subprocess.run`` for
-Docker, ``create_sdk_session`` for credentials) and by toggling the artifact
-package file under a ``tmp_path`` working directory.
+Docker, ``urllib.request.urlopen`` for the SAM Local probe, ``create_sdk_session``
+for credentials) and by toggling the artifact package file under a ``tmp_path``
+working directory.
 """
 
 import contextlib
 import subprocess
 from unittest import mock
+from urllib.error import HTTPError, URLError
 
 import pytest
 from botocore.exceptions import ClientError
@@ -31,10 +34,10 @@ PRECONDITIONS_MODULE = "rpdk.core.rqts.preconditions"
 
 # The checks, in the order check_preconditions runs them, keyed to the
 # distinctive substring of the failure message each one emits.
-CHECK_NAMES = ("docker", "language", "artifact", "credentials")
+CHECK_NAMES = ("docker", "handler", "artifact", "credentials")
 MESSAGE_SUBSTRINGS = {
     "docker": "Docker is required",
-    "language": "supports Java projects only",
+    "handler": "no SAM Local Lambda is answering",
     "artifact": "artifact package",
     "credentials": "valid AWS credentials and a region",
 }
@@ -57,6 +60,7 @@ def _make_args():
     args = mock.Mock()
     args.region = "us-east-1"
     args.profile = None
+    args.endpoint = "http://127.0.0.1:3001"
     return args
 
 
@@ -68,8 +72,9 @@ def configured_env(work_dir, states):
     PASS and ``False`` means it should FAIL. Yields ``(args, project)`` wired so
     that ``check_preconditions`` observes exactly those outcomes.
     """
-    # Language: the Java plugin's entry point name passes, anything else fails.
-    project = FakeProject(work_dir, language="java" if states["language"] else "python")
+    # Handler: a Java project passes without a probe; a non-Java project fails
+    # because the SAM Local probe below never reaches anything.
+    project = FakeProject(work_dir, language="java" if states["handler"] else "python")
 
     # Artifact package presence (real filesystem toggle).
     artifact_path = work_dir / f"{project.hypenated_name}.zip"
@@ -92,6 +97,12 @@ def configured_env(work_dir, states):
     )
 
     with contextlib.ExitStack() as stack:
+        stack.enter_context(
+            mock.patch(
+                f"{PRECONDITIONS_MODULE}.urllib.request.urlopen",
+                side_effect=URLError("connection refused"),
+            )
+        )
         stack.enter_context(
             mock.patch(
                 f"{PRECONDITIONS_MODULE}.shutil.which", return_value=which_return
@@ -175,20 +186,57 @@ def test_docker_unavailable_in_isolation(tmp_path):
 
 
 @pytest.mark.parametrize("language", ["python", "go", "typescript", ""])
-def test_non_java_language_in_isolation(tmp_path, language):
-    """A non-Java project yields its message and blocks the run.
-
-    DirectJar has no artifact it can load for a non-JVM project, so this is
-    caught up front rather than as an opaque failure inside the container.
-    """
-    states = _states_with_only_failing("language")
+def test_non_java_without_sam_local_in_isolation(tmp_path, language):
+    """A non-Java project whose SAM Local endpoint does not answer yields its
+    message, naming the endpoint and the language, and blocks the run."""
+    states = _states_with_only_failing("handler")
     with configured_env(tmp_path, states) as (args, project):
         project.language = language
         failures = check_preconditions(args, project)
 
     assert len(failures) == 1
-    assert MESSAGE_SUBSTRINGS["language"] in failures[0]
+    assert MESSAGE_SUBSTRINGS["handler"] in failures[0]
+    assert args.endpoint in failures[0]
     assert f"'{language}'" in failures[0]
+    assert "sam local start-lambda" in failures[0]
+
+
+@pytest.mark.parametrize("language", ["python", "go", "typescript"])
+def test_non_java_with_sam_local_answering_passes(tmp_path, language):
+    """A non-Java project passes once the SAM Local endpoint answers."""
+    states = _states_with_only_failing("handler")
+    with configured_env(tmp_path, states) as (args, project):
+        project.language = language
+        with mock.patch(f"{PRECONDITIONS_MODULE}.urllib.request.urlopen") as urlopen:
+            urlopen.return_value.__enter__.return_value = mock.Mock()
+            failures = check_preconditions(args, project)
+
+    assert not failures
+    assert urlopen.call_args[0][0] == f"{args.endpoint}/2015-03-31/functions"
+
+
+def test_sam_local_http_error_counts_as_answering(tmp_path):
+    """Any HTTP status from the endpoint means SAM Local is up."""
+    states = _states_with_only_failing("handler")
+    with configured_env(tmp_path, states) as (args, project):
+        with mock.patch(
+            f"{PRECONDITIONS_MODULE}.urllib.request.urlopen",
+            side_effect=HTTPError(args.endpoint, 404, "nf", {}, None),
+        ):
+            failures = check_preconditions(args, project)
+
+    assert not failures
+
+
+def test_java_project_never_probes_sam_local(tmp_path):
+    """Java handlers load in-process; the endpoint is not consulted."""
+    states = {name: True for name in CHECK_NAMES}
+    with configured_env(tmp_path, states) as (args, project):
+        with mock.patch(f"{PRECONDITIONS_MODULE}.urllib.request.urlopen") as urlopen:
+            failures = check_preconditions(args, project)
+
+    assert not failures
+    urlopen.assert_not_called()
 
 
 def test_artifact_missing_in_isolation(tmp_path):
