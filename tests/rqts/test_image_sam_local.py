@@ -19,7 +19,7 @@ from rpdk.core.rqts.constants import DOCKER_HOST_GATEWAY_MAPPING, ENV_CRED_KEYS
 from rpdk.core.rqts.image import RqtsImage, SamHandler, container_endpoint
 
 IMAGE_MODULE = "rpdk.core.rqts.image"
-CREDS = {key: "x" for key in ENV_CRED_KEYS}
+CREDS = dict.fromkeys(ENV_CRED_KEYS, "x")
 HANDLER = SamHandler("http://127.0.0.1:3001", "TypeFunction")
 
 

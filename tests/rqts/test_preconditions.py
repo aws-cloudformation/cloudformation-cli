@@ -230,7 +230,7 @@ def test_sam_local_http_error_counts_as_answering(tmp_path):
 
 def test_java_project_never_probes_sam_local(tmp_path):
     """Java handlers load in-process; the endpoint is not consulted."""
-    states = {name: True for name in CHECK_NAMES}
+    states = dict.fromkeys(CHECK_NAMES, True)
     with configured_env(tmp_path, states) as (args, project):
         with mock.patch(f"{PRECONDITIONS_MODULE}.urllib.request.urlopen") as urlopen:
             failures = check_preconditions(args, project)
