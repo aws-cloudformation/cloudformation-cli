@@ -12,10 +12,13 @@ jobs:
     env:
       AWS_DEFAULT_REGION: us-east-1
     strategy:
+      fail-fast: false
       matrix:
         python: [ 3.8, 3.9, "3.10", "3.11" ]
         os: [ubuntu-latest, macos-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
+    # ubuntu-latest moved to 26.04, which has no Python 3.8 or 3.9. Run those jobs on 24.04
+    # while keeping the matrix value, so the job names still match the required checks.
+    runs-on: ${{ matrix.os == 'ubuntu-latest' && 'ubuntu-24.04' || matrix.os }}
     steps:
     - uses: actions/checkout@v4
     - name: Set up Python ${{ matrix.python }}
