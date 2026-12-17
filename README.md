@@ -110,7 +110,8 @@ cfn test --v2 --rqts-image my-registry/my-executor:my-tag # override the CLI-pin
 The runner checks all of the following before starting the container, and reports every unmet requirement at once:
 
 * Docker is installed and the daemon is reachable.
-* The project is a **Java** resource type. Hook and module projects are not supported, and other language plugins do not produce an artifact the executor can load.
+* The project is a resource type. Hook and module projects are not supported.
+* For a non-Java resource type (Python, TypeScript, Go), a SAM Local Lambda is answering at `--endpoint` (default `http://127.0.0.1:3001`). Start it in another terminal with `sam local start-lambda`, as for `cfn test`; on Linux add `--host 0.0.0.0` so the executor container can reach it. Java handlers are loaded directly by the executor and need no SAM.
 * The project has been built, so that `<hyphenated-type-name>.zip` exists in the project root. Run `cfn generate` and your language plugin's build first.
 * AWS credentials and a region resolve and pass `sts:GetCallerIdentity`.
 
