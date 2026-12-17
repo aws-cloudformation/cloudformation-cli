@@ -30,9 +30,23 @@ RQTS_IMAGE_REFERENCE = "public.ecr.aws/s5r7m5i4/cfn-rqts-executor-external:lates
 EXTENSION_CONTRACT_TESTS = "contract-tests"
 
 # DirectJar loads a handler JAR into the executor JVM, so only projects built by
-# the Java language plugin produce a usable artifact. This is that plugin's
+# the Java language plugin take that mode. This is that plugin's
 # ``rpdk.v1.languages`` entry point name, as recorded in ``.rpdk-config``.
 JAVA_LANGUAGE = "java"
+
+# Every other runtime runs in a SAM Local Lambda the user starts themselves
+# (``sam local start-lambda``), exactly as with ``cfn test``. The executor
+# reaches it from its own container through Docker's host alias. Docker Desktop
+# resolves the alias natively; Linux needs the mapping added to the container.
+DOCKER_HOST_ALIAS = "host.docker.internal"
+DOCKER_HOST_GATEWAY_MAPPING = f"{DOCKER_HOST_ALIAS}:host-gateway"
+
+# Hosts in a ``--endpoint`` value that name this machine and so must be rewritten
+# to the Docker host alias before the executor container can use them.
+LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+
+# Path SAM Local answers on once it is ready; the readiness probe before the run.
+SAM_FUNCTIONS_PATH = "/2015-03-31/functions"
 
 # Image pull retry policy.
 PULL_MAX_ATTEMPTS = 3

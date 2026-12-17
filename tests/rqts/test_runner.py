@@ -26,6 +26,7 @@ from rpdk.core.contract.type_configuration import TypeConfiguration
 from rpdk.core.exceptions import InvalidProjectError, SysExitRecommendedError
 from rpdk.core.project import ARTIFACT_TYPE_HOOK, ARTIFACT_TYPE_RESOURCE
 from rpdk.core.rqts.constants import ENV_CRED_KEYS, FAIL_MESSAGE, PASS_MESSAGE
+from rpdk.core.rqts.image import SamHandler
 from rpdk.core.rqts.runner import RqtsRunner
 
 RUNNER_MODULE = "rpdk.core.rqts.runner"
@@ -45,13 +46,14 @@ def _reset_type_configuration():
     TypeConfiguration.TYPE_CONFIGURATION = None
 
 
-def _make_resource_project(root):
+def _make_resource_project(root, language="java"):
     """Build a minimal resource project the happy-path runner can drive."""
     return SimpleNamespace(
         artifact_type=ARTIFACT_TYPE_RESOURCE,
         type_name="AWS::Foo::Bar",
         hypenated_name="aws-foo-bar",
         root=root,
+        language=language,
     )
 
 
@@ -64,6 +66,8 @@ def _make_args(**overrides):
         source_arn=None,
         typeconfig=None,
         rqts_image=None,
+        endpoint="http://127.0.0.1:3001",
+        function_name="TypeFunction",
     )
     for key, value in overrides.items():
         setattr(args, key, value)
@@ -250,7 +254,7 @@ def test_run_mints_credentials_keyed_for_the_executor():
 
     pipeline.image.assert_called_once_with(args.rqts_image)
     pipeline.container_run.assert_called_once_with(
-        project, args.region, CREDS, type_configuration=None
+        project, args.region, CREDS, type_configuration=None, sam_handler=None
     )
 
 
@@ -266,6 +270,31 @@ def test_run_serializes_type_configuration_to_json():
     pipeline.get_type_configuration.assert_called_once_with("./tc.json")
     passed = pipeline.container_run.call_args[1]["type_configuration"]
     assert json.loads(passed) == config
+
+
+def test_run_java_project_selects_direct_jar():
+    """A Java project hands the image no SAM handler, so it runs DirectJar."""
+    runner = RqtsRunner(_make_args(), _make_resource_project("/tmp/project"))
+
+    with _Pipeline() as pipeline:
+        runner.run()
+
+    assert pipeline.container_run.call_args[1]["sam_handler"] is None
+
+
+@pytest.mark.parametrize("language", ["python", "go", "typescript"])
+def test_run_non_java_project_hands_the_image_the_sam_handler(language):
+    """A non-Java project is invoked at ``cfn test``'s own --endpoint and
+    --function-name, carried to the image as a SamHandler."""
+    args = _make_args(endpoint="http://localhost:3009", function_name="MyFunction")
+    runner = RqtsRunner(args, _make_resource_project("/tmp/project", language))
+
+    with _Pipeline() as pipeline:
+        runner.run()
+
+    assert pipeline.container_run.call_args[1]["sam_handler"] == SamHandler(
+        "http://localhost:3009", "MyFunction"
+    )
 
 
 @pytest.mark.parametrize("config", [None, {}])
