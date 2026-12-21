@@ -1016,35 +1016,51 @@ def test_init_resource(project):
         f.seek(-1, os.SEEK_END)
         assert f.read() == b"\n"
 
-    # contract-test-exceptions.json is scaffolded with two example entries
+    # contract-test-exceptions.json is scaffolded with one example entry
     with project.contract_test_exceptions_path.open("r", encoding="utf-8") as f:
-        exceptions = json.load(f)["contractTestExceptions"]
-    assert set(exceptions) == {
-        "handlerTests",
-        "sgrLinterChecks",
-        "sgrBackwardChecks",
-        "propertyCoverageTests",
-        "excludedCreateProperties",
-        "excludedPatchProperties",
-    }
-    assert [entry["id"] for entry in exceptions["sgrLinterChecks"]] == ["TAG001"]
-    assert [entry["id"] for entry in exceptions["propertyCoverageTests"]] == [
-        "no_missing_properties_for_create"
-    ]
-    for entry in exceptions["sgrLinterChecks"] + exceptions["propertyCoverageTests"]:
-        assert entry["reason"]
-    for key in (
-        "handlerTests",
-        "sgrBackwardChecks",
-        "excludedCreateProperties",
-        "excludedPatchProperties",
-    ):
+        exceptions = json.load(f)
+    assert exceptions["version"] == "1"
+    assert exceptions["resourceType"] == project.type_name
+    assert [entry["name"] for entry in exceptions["sgrLinterChecks"]] == ["TAG001"]
+    for key in ("handlerTests", "sgrBackwardChecks", "propertyCoverage"):
         assert exceptions[key] == []
 
     # ends with newline
     with project.contract_test_exceptions_path.open("rb") as f:
         f.seek(-1, os.SEEK_END)
         assert f.read() == b"\n"
+
+
+# The members the contract test runner requires, from its model
+# (ContractTestExceptionsFile.smithy). A file missing any of them is rejected
+# and no tests run.
+EXCEPTIONS_FILE_REQUIRED = {"version", "resourceType"}
+EXCEPTIONS_ENTRY_REQUIRED = {"name", "reason", "expirationDate"}
+EXCEPTIONS_EXPIRATION = re.compile(
+    r"^(Permanent|[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01]))$"
+)
+EXCEPTIONS_NAMED_LISTS = ("handlerTests", "sgrLinterChecks", "sgrBackwardChecks")
+
+
+def test_write_contract_test_exceptions_matches_runner_format(project):
+    project.type_name = "AWS::Color::Red"
+    project._write_contract_test_exceptions()
+
+    with project.contract_test_exceptions_path.open("r", encoding="utf-8") as f:
+        exceptions = json.load(f)
+
+    assert EXCEPTIONS_FILE_REQUIRED <= set(exceptions)
+    assert exceptions["resourceType"] == "AWS::Color::Red"
+    # Only members the runner knows, so nothing is silently ignored.
+    assert set(exceptions) <= EXCEPTIONS_FILE_REQUIRED | set(EXCEPTIONS_NAMED_LISTS) | {
+        "propertyCoverage"
+    }
+    entries = [e for key in EXCEPTIONS_NAMED_LISTS for e in exceptions.get(key, [])]
+    assert entries
+    for entry in entries:
+        assert EXCEPTIONS_ENTRY_REQUIRED <= set(entry)
+        assert entry["reason"]
+        assert EXCEPTIONS_EXPIRATION.match(entry["expirationDate"])
 
 
 def test_write_contract_test_exceptions_does_not_clobber_existing(project):
