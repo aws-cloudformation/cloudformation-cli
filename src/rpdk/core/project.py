@@ -47,6 +47,8 @@ SCHEMA_UPLOAD_FILENAME = "schema.json"
 CONFIGURATION_SCHEMA_UPLOAD_FILENAME = "configuration-schema.json"
 OVERRIDES_FILENAME = "overrides.json"
 CONTRACT_TEST_EXCEPTIONS_FILENAME = "contract-test-exceptions.json"
+# Format version of contract-test-exceptions.json understood by the runner.
+CONTRACT_TEST_EXCEPTIONS_VERSION = "1"
 TARGET_INFO_FILENAME = "target-info.json"
 INPUTS_FOLDER = "inputs"
 EXAMPLE_INPUTS_FOLDER = "example_inputs"
@@ -394,43 +396,37 @@ class Project:  # pylint: disable=too-many-instance-attributes,too-many-public-m
         self.safewrite(self.schema_path, _write)
 
     def _write_contract_test_exceptions(self):
-        """Scaffold contract-test-exceptions.json with two example entries.
+        """Scaffold contract-test-exceptions.json with one example entry.
 
-        Both examples are exceptions already granted by default to every
-        third-party resource, so the file as generated has no effect. It shows
-        the expected shape and level of justification. Only read for
+        The format is the one the contract test runner reads: ``version`` and
+        ``resourceType`` are required, and each entry names the test or check
+        it exempts, with a reason and an ``expirationDate`` (``YYYY-MM-DD`` or
+        ``Permanent``). The example is an exception already granted by default
+        to every third-party resource, so the file as generated has no effect.
+        It shows the expected shape and level of justification. Only read for
         third-party types; first-party types ignore it.
         """
-        scaffold = {
-            "contractTestExceptions": {
+
+        def _write(f):
+            # Built here so type_name is only read when the file is written.
+            scaffold = {
+                "version": CONTRACT_TEST_EXCEPTIONS_VERSION,
+                "resourceType": self.type_name,
                 "handlerTests": [],
                 "sgrLinterChecks": [
                     {
-                        "id": "TAG001",
+                        "name": "TAG001",
                         "reason": (
                             "Example entry. Granted by default for all"
                             " third-party resources. Vendor APIs often have"
                             " no tag support."
                         ),
+                        "expirationDate": "Permanent",
                     }
                 ],
                 "sgrBackwardChecks": [],
-                "propertyCoverageTests": [
-                    {
-                        "id": "no_missing_properties_for_create",
-                        "reason": (
-                            "Example entry. Granted by default for all"
-                            " third-party resources. Not every schema"
-                            " property is settable on create."
-                        ),
-                    }
-                ],
-                "excludedCreateProperties": [],
-                "excludedPatchProperties": [],
+                "propertyCoverage": [],
             }
-        }
-
-        def _write(f):
             json.dump(scaffold, f, indent=4)
             f.write("\n")
 
