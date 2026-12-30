@@ -1,14 +1,17 @@
 # fixture and parameter have the same name
 # pylint: disable=redefined-outer-name,protected-access
+import inspect
 import json
 import logging
 import time
+import warnings
 from io import StringIO
 from unittest import TestCase
 from unittest.mock import ANY, patch
 
 import pytest
 
+import rpdk.core.contract.hook_client as hclient
 from rpdk.core.boto_helpers import LOWER_CAMEL_CRED_KEYS
 from rpdk.core.contract.hook_client import HookClient
 from rpdk.core.contract.interface import (
@@ -1140,3 +1143,16 @@ def test_handler_has_wildcard(hook_client, invoke_point, expected):
     }
 
     assert hook_client.handler_has_wildcard_targets(invoke_point) == expected
+
+
+def test_hook_client_no_syntax_warnings():
+    source_path = inspect.getsourcefile(hclient)
+    with open(source_path, encoding="utf-8") as source_file:
+        source = source_file.read()
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always", SyntaxWarning)
+        compile(source, source_path, "exec")
+
+    syntax_warnings = [w for w in caught if issubclass(w.category, SyntaxWarning)]
+    assert syntax_warnings == []
