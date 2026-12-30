@@ -1,7 +1,9 @@
 # fixture and parameter have the same name
 # pylint: disable=redefined-outer-name,protected-access
+import inspect
 import logging
 import time
+import warnings
 from io import StringIO
 from unittest.mock import ANY, patch
 
@@ -1933,3 +1935,16 @@ def test_compare_ordered_list_throws_assertion_exception(resource_client):
         resource_client.compare(inputs, outputs)
     except AssertionError:
         logging.debug("This test expects Assertion Exception to be thrown")
+
+
+def test_resource_client_no_syntax_warnings():
+    source_path = inspect.getsourcefile(rclient)
+    with open(source_path, encoding="utf-8") as source_file:
+        source = source_file.read()
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always", SyntaxWarning)
+        compile(source, source_path, "exec")
+
+    syntax_warnings = [w for w in caught if issubclass(w.category, SyntaxWarning)]
+    assert syntax_warnings == []
